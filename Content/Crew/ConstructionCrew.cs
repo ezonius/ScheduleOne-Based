@@ -296,7 +296,10 @@ internal abstract class ConstructionCrew : ISiteCrew
         private const float ArrivalVertical = 0.2f;
         private const float LeaveHorizontal = 0.45f;
         private const float FloorHeightTolerance = 0.2f;
-        private int _hammerLayer = -1, _soundIndex;
+        private int _hammerLayer = -1, _soundIndex, _hammerStateHash;
+        private bool _hammerSwinging;
+        private float _nextHammerBool, _nextHammerRescan;
+        private const float HammerBoolPollInterval = .05f, HammerRescanInterval = .25f;
         private const int BreakFirstMin = 20, BreakFirstMax = 80, BreakMin = 5, BreakMax = 10, BreakJitter = 15, BreakDelay = 5;
         private int _nextBreak = -1, _breakEnds = -1;
         private Il2CppScheduleOne.Core.Equipping.Framework.IEquippedItemHandler? _cigarette;
@@ -786,6 +789,7 @@ internal abstract class ConstructionCrew : ISiteCrew
             _native.SetAnimationBool_Networked(null, "UseHammer", enabled && _swinging);
             _previousNormalized = -1;
             _hammerLayer = -1;
+            _hammerStateHash = 0;
             if (!enabled) _audio.Stop();
         }
 
@@ -800,19 +804,51 @@ internal abstract class ConstructionCrew : ISiteCrew
             return false;
         }
 
+        // Finds the layer the hammer plays on and the state it is in: a state keeps its clips, so its hash answers "is the
+        // hammer still the clip playing here" without reading the clip list again. That read hands out a fresh array and a
+        // fresh clip name per call, which at one call per worker per frame was the crew's whole allocation.
+        private bool FindHammerLayer()
+        {
+            for (int layer = 0; layer < _animator!.layerCount; layer++)
+            {
+                if (!PlaysHammerClip(layer)) continue;
+                _hammerLayer = layer;
+                _hammerStateHash = _animator.GetCurrentAnimatorStateInfo(layer).shortNameHash;
+                return true;
+            }
+            _hammerLayer = -1;
+            return false;
+        }
+
+        // The server knows the swing from its own state; a client only sees the networked animator flag. Reading that flag
+        // marshals the parameter name into native code on every call, so a client polls it and the host never asks.
+        private bool HammerSwinging()
+        {
+            if (_hammering) return _swinging;
+            if (InstanceFinder.IsServer) return false;
+            if (Time.unscaledTime < _nextHammerBool)
+                return _hammerSwinging;
+            _nextHammerBool = Time.unscaledTime + HammerBoolPollInterval;
+            _hammerSwinging = _animator!.GetBool(UseHammerParameter);
+            return _hammerSwinging;
+        }
+
         private void PlayContactSound()
         {
             if (!Visible || _animator == null) return;
-            // Clients only see the swing through the animator, so the cheap flag decides before any clip lookup.
-            if (!_animator.GetBool(UseHammerParameter)) { _hammerLayer = -1; _previousNormalized = -1; return; }
-            if (_hammerLayer < 0)
+            if (!HammerSwinging()) { _hammerLayer = -1; _previousNormalized = -1; return; }
+            var state = _hammerLayer >= 0 ? _animator.GetCurrentAnimatorStateInfo(_hammerLayer) : default;
+            if (_hammerLayer < 0 || state.shortNameHash != _hammerStateHash)
             {
-                for (int layer = 0; layer < _animator.layerCount; layer++)
-                    if (PlaysHammerClip(layer)) { _hammerLayer = layer; break; }
-                if (_hammerLayer < 0) return;
+                // The animator left the state the hammer played in, or none was found yet. Looking again hands out the
+                // clip arrays, so it runs on an interval rather than every frame.
+                _previousNormalized = -1;
+                if (Time.unscaledTime < _nextHammerRescan) return;
+                _nextHammerRescan = Time.unscaledTime + HammerRescanInterval;
+                if (!FindHammerLayer()) return;
+                state = _animator.GetCurrentAnimatorStateInfo(_hammerLayer);
             }
-            if (!PlaysHammerClip(_hammerLayer)) { _hammerLayer = -1; _previousNormalized = -1; return; }
-            float normalized = _animator.GetCurrentAnimatorStateInfo(_hammerLayer).normalizedTime;
+            float normalized = state.normalizedTime;
 #if DEBUG
             SampleSwing(normalized);
 #endif
