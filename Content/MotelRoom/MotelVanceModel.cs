@@ -2,6 +2,7 @@ using System.IO;
 using System.Text;
 using Based.Core;
 using Based.Runtime;
+using Il2CppScheduleOne.DevUtilities;
 using UnityEngine;
 using NativeNpc = Il2CppScheduleOne.NPCs.NPC;
 using Object = UnityEngine.Object;
@@ -39,6 +40,8 @@ internal static class MotelVanceModel
         public string Name = "";
         public Transform Bone = null!;
         public int Depth;
+        // This target's place in Targets, and so its slot in every clip's resolved index array.
+        public int Slot;
         public Quaternion Rest;
     }
 
@@ -51,6 +54,8 @@ internal static class MotelVanceModel
     private static readonly List<Target> Targets = new();
     private static readonly Dictionary<string, Clip> Clips = new();
     private static readonly Dictionary<string, Dictionary<string, int>> ClipBones = new();
+    // ClipBones resolved into one slot per Target, so the per-frame pose loop indexes arrays instead of hashing names.
+    private static readonly Dictionary<string, int[]> ClipSlots = new();
     private static Transform? _hips, _head;
     private static Vector3 _hipsRest;
     // The model's root space in the container's space: rotation alone, and the full matrix for the hips offset.
@@ -154,6 +159,7 @@ internal static class MotelVanceModel
         Detach();
         Clips.Clear();
         ClipBones.Clear();
+        ClipSlots.Clear();
         _cracks = null;
         MotelVanceCracks.Reset();
         _state = "not attached";
@@ -209,6 +215,28 @@ internal static class MotelVanceModel
 
     private static float[]? _cracks;
 
+    // Range the clip stops being written at, and how often the camera distance is read again.
+    private const float PoseRange = 60f;
+    private const int RangeCheckFrames = 5;
+    private static bool _outOfRange;
+    private static int _nextRangeFrame;
+
+    /// <summary>True while he is farther from this peer's camera than his pose is worth writing.</summary>
+    private static bool OutOfRange
+    {
+        get
+        {
+            if (Time.frameCount < _nextRangeFrame) return _outOfRange;
+            _nextRangeFrame = Time.frameCount + RangeCheckFrames;
+            _outOfRange = false;
+            if (!PlayerSingleton<Il2CppScheduleOne.PlayerScripts.PlayerCamera>.InstanceExists) return false;
+            var camera = PlayerSingleton<Il2CppScheduleOne.PlayerScripts.PlayerCamera>.Instance;
+            if (camera == null || _container == null) return false;
+            _outOfRange = (camera.transform.position - _container.position).sqrMagnitude > PoseRange * PoseRange;
+            return _outOfRange;
+        }
+    }
+
     /// <summary>True while one of his own clips moves him instead of the animator.</summary>
     internal static bool Posing => Active && _mode != Mode.Standing;
 
@@ -216,6 +244,13 @@ internal static class MotelVanceModel
     internal static void LateTick()
     {
         if (!Active || _container == null) return;
+        // The clip writes thirty bones through interop every frame. Past this range nothing of him is on screen - the
+        // game hides avatars well before it - so his last pose stands and the bones are left alone until the camera is
+        // back. Checked every few frames: one transform read is still cheaper than the pose it saves.
+        if (OutOfRange)
+        {
+            return;
+        }
         float t = Time.time - _clipStart;
         bool headSet = _animator != null && _animator.enabled;
         switch (_mode)
@@ -302,7 +337,9 @@ internal static class MotelVanceModel
     // True when the clip wrote the head bone.
     private static bool Pose(string name, float time, bool loop)
     {
-        if (!Clips.TryGetValue(name, out var clip) || _container == null || !ClipBones.TryGetValue(name, out var index)) return false;
+        if (!Clips.TryGetValue(name, out var clip) || _container == null) return false;
+        var slots = Slots(name);
+        if (slots == null) return false;
         int last = clip.Frames - 1;
         float frame = Mathf.Max(0f, Mathf.Min(time, clip.Length + 1f)) * clip.Fps;
         if (loop && last > 0) frame %= last;
@@ -315,7 +352,8 @@ internal static class MotelVanceModel
         bool head = false;
         foreach (var target in Targets)
         {
-            if (target.Bone == null || !index.TryGetValue(target.Name, out int i)) continue;
+            int i = slots[target.Slot];
+            if (target.Bone == null || i < 0) continue;
             var delta = Quaternion.Slerp(clip.Rotations[f * stride + i], clip.Rotations[g * stride + i], k);
             target.Bone.rotation = containerRotation * (_modelToContainer * delta * inverseModel) * target.Rest;
             if (target.Bone == _head) head = true;
@@ -326,6 +364,19 @@ internal static class MotelVanceModel
             _hips.position = _container.TransformPoint(_hipsRest + _rootToContainer.MultiplyVector(move));
         }
         return head;
+    }
+
+    // A clip's bone index resolved once per target: the pose loop of a clip runs every frame, and hashing a bone name per
+    // target per frame was most of its cost.
+    private static int[]? Slots(string clip)
+    {
+        if (ClipSlots.TryGetValue(clip, out var slots)) return slots;
+        if (!ClipBones.TryGetValue(clip, out var index)) return null;
+        slots = new int[Targets.Count];
+        for (int t = 0; t < Targets.Count; t++)
+            slots[t] = index.TryGetValue(Targets[t].Name, out int bone) ? bone : -1;
+        ClipSlots[clip] = slots;
+        return slots;
     }
 
     // ---------------------------------------------------------------- binding
@@ -483,12 +534,13 @@ internal static class MotelVanceModel
     private static void BuildTargets(Dictionary<string, (Transform Bone, Matrix4x4 Home)> rest)
     {
         Targets.Clear();
+        ClipSlots.Clear();
         foreach (var pair in rest)
         {
             var bone = pair.Value.Bone;
             int depth = 0;
             for (var p = bone.parent; p != null && p != _container; p = p.parent) depth++;
-            Targets.Add(new Target { Name = pair.Key, Bone = bone, Depth = depth, Rest = pair.Value.Home.rotation });
+            Targets.Add(new Target { Name = pair.Key, Bone = bone, Depth = depth, Slot = Targets.Count, Rest = pair.Value.Home.rotation });
             if (pair.Key == "mixamorig:Hips")
             {
                 _hips = bone;
@@ -536,6 +588,7 @@ internal static class MotelVanceModel
                 }
                 Clips[clip.Name] = clip;
                 ClipBones[clip.Name] = index;
+                ClipSlots.Clear();
                 Mod.Log("Mr. Vance's model: clip '" + clip.Name + "' " + clip.Length.ToString("0.00") + " s, " + clip.Frames + " frames, " + bones + " bones.");
             }
         }
@@ -543,6 +596,7 @@ internal static class MotelVanceModel
         {
             Clips.Clear();
             ClipBones.Clear();
+            ClipSlots.Clear();
             Mod.Warn("Mr. Vance's model: his clips did not load (" + error.Message + "); he uses the vanilla crouch.");
         }
     }

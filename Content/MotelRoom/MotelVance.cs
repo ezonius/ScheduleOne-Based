@@ -151,7 +151,7 @@ internal static class MotelVance
         }
         if (_npc != null && _native != null && _npc.gameObject != null) MotelVanceStash.Tick(_native, _npc.Relationship.IsUnlocked);
         if (_npc == null || _native == null || _npc.gameObject == null || !_npc.gameObject.activeInHierarchy) return;
-        var cellar = Mod.Engine.GetUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId);
+        var cellar = Mod.Engine.ReadUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId);
         // The game picks his talk when the player presses the key, before the conversation-start hook runs; a story step
         // that moved since (his own choice, Donna's payment, the host's sync) needs his talk rebuilt right away.
         if (cellar.StoryStep != _dialogueStep && !_npc.Dialogue.IsDialogueInProgress) RefreshDialogue();
@@ -337,10 +337,12 @@ internal static class MotelVance
     {
         if (_native == null) return;
         if (_native.isVisible != shown) _native.SetVisible(shown, false);
-        if (_lamp != null && _lamp.enabled != shown) _lamp.enabled = shown;
-        foreach (var (fly, _, _, _) in Flies) if (fly != null && fly.gameObject.activeSelf != shown) fly.gameObject.SetActive(shown);
+        // Everything below re-applies the state this peer already had, so an unchanged state leaves the flies and the
+        // colliders alone: walking them meant two native reads per fly per frame.
         if (_shown == shown) return;
         _shown = shown;
+        if (_lamp != null && _lamp.enabled != shown) _lamp.enabled = shown;
+        foreach (var (fly, _, _, _) in Flies) if (fly != null && fly.gameObject.activeSelf != shown) fly.gameObject.SetActive(shown);
         foreach (var state in Colliders) if (state.Collider != null) state.Collider.enabled = shown && state.Enabled;
         Mod.Log("Mr. Vance " + (shown ? "shown in the cellar." : "hidden."));
     }

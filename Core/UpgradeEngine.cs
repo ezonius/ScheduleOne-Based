@@ -30,6 +30,16 @@ public sealed class UpgradeEngine
         lock (_gate) return FindState(baseId, upgradeId).Copy();
     }
 
+    /// <summary>
+    /// Reads a state without copying it, for the per-frame ticks that only look at it. The copy GetUpgrade makes exists so
+    /// a caller can keep or compare a snapshot; four sites ask once a frame, and the copies were the crew's second largest
+    /// allocation. Read-only: do not write through the returned object.
+    /// </summary>
+    public UpgradeState ReadUpgrade(string baseId, string upgradeId)
+    {
+        lock (_gate) return FindState(baseId, upgradeId);
+    }
+
     public string? CurrentPhase(string baseId, string upgradeId)
     {
         lock (_gate)
@@ -503,9 +513,23 @@ public sealed class UpgradeEngine
     }
 
     private PurchaseResult Reject(string reason) => new(PurchaseStatus.Rejected, reason, _state.Revision);
-    private UpgradeDefinition FindDefinition(string baseId, string upgradeId) => _definitions[baseId].Upgrades.First(u => u.Id == upgradeId);
-    private UpgradeState FindState(string baseId, string upgradeId) => _state.Upgrades.FirstOrDefault(s => s.BaseId == baseId && s.UpgradeId == upgradeId)
-        ?? throw new KeyNotFoundException("Unknown upgrade: " + baseId + "/" + upgradeId);
+    private UpgradeDefinition FindDefinition(string baseId, string upgradeId)
+    {
+        var upgrades = _definitions[baseId].Upgrades;
+        for (int i = 0; i < upgrades.Count; i++)
+            if (upgrades[i].Id == upgradeId) return upgrades[i];
+        throw new KeyNotFoundException("Unknown upgrade: " + baseId + "/" + upgradeId);
+    }
+
+    // A plain scan, not LINQ: this runs several times per frame, and FirstOrDefault with a captured pair allocated a
+    // closure and a boxed enumerator per call.
+    private UpgradeState FindState(string baseId, string upgradeId)
+    {
+        var upgrades = _state.Upgrades;
+        for (int i = 0; i < upgrades.Count; i++)
+            if (upgrades[i].BaseId == baseId && upgrades[i].UpgradeId == upgradeId) return upgrades[i];
+        throw new KeyNotFoundException("Unknown upgrade: " + baseId + "/" + upgradeId);
+    }
 
     private static BasedState Copy(BasedState state)
     {

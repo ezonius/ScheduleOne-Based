@@ -129,7 +129,10 @@ internal sealed class SiteDefinition
     public UpgradeDefinition Upgrade => Base.Upgrades.First(u => u.Id == UpgradeId);
     public UpgradeDefinition UpgradeOf(string upgradeId) => Base.Upgrades.First(u => u.Id == upgradeId);
 
-    public IEnumerable<string> BuildIds => new[] { UpgradeId }.Concat(FollowUps.Select(f => f.UpgradeId));
+    // The site's own build and its follow-ups. Built once: every per-frame caller asks for it (the crew asks four times a
+    // frame), and the array plus the Concat iterator and its closures were most of a site's per-frame garbage.
+    private string[]? _buildIds;
+    public IReadOnlyList<string> BuildIds => _buildIds ??= FollowUps.Select(f => f.UpgradeId).Prepend(UpgradeId).ToArray();
 
     // A permit has no work and no page; every other first upgrade and each follow-up with stages has one.
     public IEnumerable<SiteQuest> Quests
@@ -153,8 +156,13 @@ internal sealed class SiteDefinition
         FollowUp(upgradeId) is { Plan.Count: > 0 } followUp ? followUp.Plan : Plan;
 
     // The engine allows one construction per base, so there is at most one.
-    public string? ConstructingId(Func<string, UpgradeStage> stageOf) =>
-        BuildIds.FirstOrDefault(id => stageOf(id) == UpgradeStage.Constructing);
+    public string? ConstructingId(Func<string, UpgradeStage> stageOf)
+    {
+        var ids = BuildIds;
+        for (int i = 0; i < ids.Count; i++)
+            if (stageOf(ids[i]) == UpgradeStage.Constructing) return ids[i];
+        return null;
+    }
 
     // Employees on top of the game's limit: the first upgrade's room doubles it or adds FirstStaff, each finished
     // follow-up adds its own, a follow-up with StaffAfterStory once its story reached that step.

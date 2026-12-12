@@ -17,7 +17,7 @@ internal static class MotelCellarTrash
     {
         if (Time.unscaledTime < _next) return;
         _next = Time.unscaledTime + CheckInterval;
-        if (Mod.Engine.GetUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage != UpgradeStage.Complete) return;
+        if (Mod.Engine.ReadUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage != UpgradeStage.Complete) return;
         if (!NetworkSingleton<TrashManager>.InstanceExists) return;
         var items = NetworkSingleton<TrashManager>.Instance._trashItems;
         if (items == null) return;

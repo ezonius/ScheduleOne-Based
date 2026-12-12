@@ -410,17 +410,32 @@ public sealed class Mod : MelonMod
     }
 #endif
 
+    // The two sites whose effects this ticks. Sites never changes once built, so the lookup runs once instead of twice a
+    // frame through LINQ.
+    private static SiteDefinition? _storageSite, _bungalowSite;
+    private static bool _effectSitesResolved;
+
+    private static void ResolveEffectSites()
+    {
+        if (_effectSitesResolved) return;
+        _effectSitesResolved = true;
+        foreach (var site in Sites)
+        {
+            if (site.Base.Id == Content.StorageUnit.StorageDefinition.BaseId) _storageSite = site;
+            else if (site.Base.Id == Content.Bungalow.BungalowDefinition.BaseId) _bungalowSite = site;
+        }
+    }
+
     private static void TickStorageEffects()
     {
-        var site = Sites.FirstOrDefault(s => s.Base.Id == Content.StorageUnit.StorageDefinition.BaseId);
-        if (site == null) return;
-        try { Content.StorageUnit.StorageVfx.Tick(Constructing(site) != null); }
+        ResolveEffectSites();
+        if (_storageSite == null) return;
+        try { Content.StorageUnit.StorageVfx.Tick(Constructing(_storageSite) != null); }
         catch (Exception error) { Contain("storage site effects", error); }
         try { Content.StorageUnit.StorageLadder.Tick(); }
         catch (Exception error) { Contain("storage ladder", error); }
-        var bungalow = Sites.FirstOrDefault(s => s.Base.Id == Content.Bungalow.BungalowDefinition.BaseId);
-        if (bungalow == null) return;
-        try { Content.Bungalow.BungalowVfx.Tick(Constructing(bungalow) == Content.Bungalow.BungalowDefinition.StoreyId); }
+        if (_bungalowSite == null) return;
+        try { Content.Bungalow.BungalowVfx.Tick(Constructing(_bungalowSite) == Content.Bungalow.BungalowDefinition.StoreyId); }
         catch (Exception error) { Contain("bungalow site effects", error); }
     }
 
@@ -440,9 +455,16 @@ public sealed class Mod : MelonMod
         }
     }
 
-    internal static UpgradeStage StageOf(SiteDefinition site, string upgradeId) => Engine.GetUpgrade(site.Base.Id, upgradeId).Stage;
+    internal static UpgradeStage StageOf(SiteDefinition site, string upgradeId) => Engine.ReadUpgrade(site.Base.Id, upgradeId).Stage;
 
-    internal static string? Constructing(SiteDefinition site) => site.ConstructingId(id => StageOf(site, id));
+    internal static string? Constructing(SiteDefinition site)
+    {
+        // A plain loop: the lambda this used to pass allocated a closure on every call, once a frame per site.
+        var ids = site.BuildIds;
+        for (int i = 0; i < ids.Count; i++)
+            if (StageOf(site, ids[i]) == UpgradeStage.Constructing) return ids[i];
+        return null;
+    }
 
     // Every build of every site that is complete, permits included.
     private static List<(SiteDefinition Site, string UpgradeId)> Finished() =>
@@ -495,7 +517,7 @@ public sealed class Mod : MelonMod
         {
             // The crew follows the build under construction; the crew decides which builds and stages it works on.
             string followed = Constructing(site) ?? site.UpgradeId;
-            var state = Engine.GetUpgrade(site.Base.Id, followed);
+            var state = Engine.ReadUpgrade(site.Base.Id, followed);
             if (site.Crew is Content.SiteCrews.ConstructionCrew crew)
             {
                 crew.Follow(followed);

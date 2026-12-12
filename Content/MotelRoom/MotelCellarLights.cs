@@ -215,7 +215,7 @@ internal static class MotelCellarLights
         if (_flickerUntil > 0) Stutter();
         if (Time.unscaledTime < _next) return;
         _next = Time.unscaledTime + CheckInterval;
-        bool show = Mod.Engine.GetUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage == UpgradeStage.Complete;
+        bool show = Mod.Engine.ReadUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage == UpgradeStage.Complete;
         if (_shown != show)
         {
             Mod.Log("Motel cellar lights " + (show ? "on" : "off") + ".");

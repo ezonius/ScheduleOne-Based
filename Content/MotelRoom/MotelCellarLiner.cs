@@ -72,7 +72,7 @@ internal static class MotelCellarLiner
     {
         if (Time.unscaledTime < _next) return;
         _next = Time.unscaledTime + 1f;
-        bool show = Mod.Engine.GetUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage == UpgradeStage.Complete;
+        bool show = Mod.Engine.ReadUpgrade(MotelDefinition.BaseId, MotelDefinition.CellarId).Stage == UpgradeStage.Complete;
         if (_shown != show)
         {
             _shown = show;
